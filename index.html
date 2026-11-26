@@ -8,22 +8,27 @@
 		<script src="https://unpkg.com/alpinejs" defer></script>
 		<script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
 		<script>
+			function EscapeHtml(s) {
+				return $('<div>').text(s ?? '').html();
+			}
 			async function Log(m, l = '', t = 0) {
 				const x = $('#log');
-				if(l) m = '<a class="hover:underline hover:text-blue-300" href="' + l + '" target="_blank">' + m + '</a>';
+				m = EscapeHtml(m);
+				if(l) m = '<a class="hover:underline hover:text-blue-300" href="' + EscapeHtml(l) + '" target="_blank" rel="noopener noreferrer">' + m + '</a>';
 				switch(t) {
 					case 1: m = '<span class="text-yellow-400">' + m + '</span>'; break;
 					case 2: m = '<span class="text-red-500">' + m + '</span>'; break;
 				}
 				x.html('<p class="-indent-4 pl-4"><span class="text-blue-600">[</span>' + (new Date()).toTimeString().substr(0, 5) + '<span class="text-blue-600">]</span> ' + m + ' <span class="log_counter"></span></p>' + x.html());
 			}
-			async function Search(s, p = 1, t = 1) {
+			async function Search(s, style, p = 1, t = 1) {
 				if(t > 5) return {};
 				try {
-					return await $.getJSON('https://api.discogs.com/database/search?track=' + s + '&&style=Easy+Listening&per_page=100&page=' + p + '&key=pTvFEAmQmVQNoUMCDdxn&secret=sLPOMowdZbgAZuWMrvqQlZdaXTnUNlkr');
+					const url = 'https://api.discogs.com/database/search?track=' + encodeURIComponent(s) + '&style=' + encodeURIComponent(style) + '&per_page=100&page=' + p + '&key=pTvFEAmQmVQNoUMCDdxn&secret=sLPOMowdZbgAZuWMrvqQlZdaXTnUNlkr';
+					return await $.getJSON(url);
 				} catch(e) {
 					await new Promise(r => setTimeout(r, 3000));
-					return Search(s, ++t);
+					return Search(s, style, p, ++t);
 				}
 			}
 			async function Release(r, t = 1) {
@@ -37,46 +42,68 @@
 			}
 			async function StartStop(x) {
 				if(x.startstop == 0) {
-					x.startstop = 1;
-					$('#found').html('0');
-					const l = [];
 					const s = $('#search').val().trim().toLowerCase();
-					var p = 0;
-					while(true) {
-						const c = await Search(s, p+1);
-						const m = c?.pagination?.items || '0';
-						var i = 0;
-						$('#count').html(i + ' / ' + m);
-						for(const r of c?.results || []) {
-							if(x.startstop == 2) break;
-							$('#scan').removeClass('transition-colors duration-1000').addClass('text-blue-600').html(r.id);
-							setTimeout(() => { $('#scan').addClass('transition-colors duration-1000').removeClass('text-blue-600'); }, 0);
-							const d = await Release(r.resource_url);
-							for(const t of d?.tracklist || []) {
-								if(x.startstop == 2) break;
-								const n = t?.title?.trim();
-								if(n?.toLowerCase() === s) {
-									const a = ('artists' in t ? t.artists.reduce((a, b) => a + (a && ', ') + b.name.trim(), '') : d.artists[0].name.trim()).replace(/\s*\(\d+\)\s*/g, '');
-									if(!['undefined', 'various', 'unknown artist'].includes(a.toLowerCase())) {
-										const m = a + ' - ' + n;
-										const ml = m.toLowerCase();
-										if(!l.includes(ml)) {
-											l.push(ml);
-											Log(m, 'https://www.discogs.com/release/' + r.id);
-											$('#found').removeClass('transition-colors duration-1000').addClass('text-blue-600').html(l.length);
-											setTimeout(() => { $('#found').addClass('transition-colors duration-1000').removeClass('text-blue-600'); }, 0);
+					const styles = x.selectedStyles.slice();
+					if(!s) {
+						Log('Informe o nome da faixa.', '', 1);
+						return;
+					}
+					if(!styles.length) {
+						Log('Selecione pelo menos um estilo.', '', 1);
+						return;
+					}
+					x.startstop = 1;
+					$('#found').text('0');
+					const l = [];
+					const scanned = new Set();
+					try {
+						for(const style of styles) {
+							var p = 0;
+							while(true) {
+								const c = await Search(s, style, p + 1);
+								const m = c?.pagination?.items || '0';
+								var i = 0;
+								$('#count').text(style + ': ' + i + ' / ' + m);
+								for(const r of c?.results || []) {
+									if(x.startstop == 2) break;
+									$('#scan').text(r.id);
+									if(!scanned.has(r.id)) {
+										scanned.add(r.id);
+										const d = await Release(r.resource_url);
+										for(const t of d?.tracklist || []) {
+											if(x.startstop == 2) break;
+											const n = t?.title?.trim();
+											if(n?.toLowerCase() === s) {
+												const artistNames = Array.isArray(t?.artists) && t.artists.length
+													? t.artists.map(a => a?.name?.trim()).filter(Boolean)
+													: (d?.artists || []).map(a => a?.name?.trim()).filter(Boolean);
+												const a = artistNames.join(', ').replace(/\s*\(\d+\)\s*/g, '').trim();
+												if(a && !['undefined', 'various', 'unknown artist'].includes(a.toLowerCase())) {
+													const m = a + ' - ' + n;
+													const ml = m.toLowerCase();
+													if(!l.includes(ml)) {
+														l.push(ml);
+														Log(m, 'https://www.discogs.com/release/' + r.id);
+														$('#found').text(l.length);
+													}
+												}
+											}
 										}
 									}
+									$('#count').text(style + ': ' + (p * 100 + ++i) + ' / ' + m);
+									await new Promise(r => setTimeout(r, 1000));
 								}
+								if(++p >= (c?.pagination?.pages || 1) || x.startstop == 2) break;
 							}
-							$('#count').html((p * 100 + ++i) + ' / ' + m);
-							await new Promise(r => setTimeout(r, 1000));
+							if(x.startstop == 2) break;
 						}
-						if(++p >= (c?.pagination?.pages || 1) || x.startstop == 2) break;
+					} catch(e) {
+						Log('Erro durante a busca: ' + (e?.message || e), '', 2);
+					} finally {
+						$('#scan').text('0');
+						$('#count').text('0 / 0');
+						x.startstop = 0;
 					}
-					$('#scan').html('0');
-					$('#count').html('0 / 0');
-					x.startstop = 0;
 				} else if(x.startstop == 1) x.startstop = 2;
 			}
 		</script>
@@ -84,10 +111,29 @@
 	<body class="bg-gray-700 text-sm text-white font-sans antialiased">
 		<div class="flex h-screen">
 			<div class="w-[40rem] flex flex-col gap-2 m-auto p-2">
-				<div class="bg-black/20 border border-black/30 rounded-lg p-2" x-data="{startstop: 0}">
+				<div class="bg-black/20 border border-black/30 rounded-lg p-2" x-data="{startstop: 0, styleMenu: false, styleFilter: '', newStyle: '', selectedStyles: ['Easy Listening'], styles: ['Aboriginal', 'Abstract', 'Acid', 'Acid House', 'Acid Jazz', 'Acid Rock', 'Acoustic', 'African', 'Afro-Cuban', 'Afro-Cuban Jazz', 'Afrobeat', 'Aguinaldo', 'Aleatoric', 'Alt-Pop', 'Alternative Metal', 'Alternative Rock', 'Amapiano', 'Ambient', 'Ambient House', 'Anarcho-Punk', 'Anatolian Rock', 'Andalusian Classical', 'Andean Music', 'Anison', 'Antifolk', 'AOR', 'Appalachian Music', 'Arabic Pop', 'Arena Rock', 'Art Rock', 'Art Song', 'Atmospheric Black Metal', 'Atonal', 'Audiobook', 'Avant-garde Jazz', 'Avantgarde', 'Axé', 'Azonto', 'Bachata', 'Baião', 'Baila', 'Bakersfield Sound', 'Balearic', 'Ballad', 'Ballet', 'Ballroom', 'Baltimore Club', 'Bambuco', 'Banda', 'Bangladeshi Classical', 'Barbershop', 'Baroque', 'Baroque Pop', 'Basque Music', 'Bass Music', 'Bassline', 'Batucada', 'Bayou Funk', 'Beat', 'Beatbox', 'Beatdown', 'Bećarac', 'Beguine', 'Bel Canto', 'Bengali Music', 'Berlin-School', 'Bhangra', 'Big Band', 'Big Beat', 'Bitpop', 'Black Metal', 'Blackgaze', 'Bleep', 'Bluegrass', 'Blues Rock', 'Bolero', 'Bollywood', 'Bomba', 'Bongo Flava', 'Boogaloo', 'Boogie', 'Boogie Woogie', 'Boom Bap', 'Bop', 'Bossa Nova', 'Bossanova', 'Bounce', 'Bouncy Techno', 'Brass Band', 'Brass Instrument', 'Break-In', 'Breakbeat', 'Breakcore', 'Breaks', 'Brega', 'Britcore', 'Britpop', 'Broken Beat', 'Brutal Death Metal', 'Bubblegum', 'Bubbling', 'Bultrón', 'Byzantine', 'Cabaret', 'Caipira', 'Cajun', 'Calypso', 'Cambodian Classical', 'Candombe', 'Cantata', 'Cantopop', 'Cantorial', 'Canzone Napoletana', 'Cape Jazz', 'Capriccio', 'Carimbó', 'Carnatic', 'Catalan Music', 'Celtic', 'Cha-Cha', 'Chacarera', 'Chamamé', 'Chamber Music', 'Champeta', 'Chanson', 'Charanga', 'Chicago Blues', 'Chillwave', 'Chinese Classical', 'Chiptune', 'Choral', 'Choro', 'Chutney', 'City Pop', 'Classic Rock', 'Classical', 'Classical Guitar', 'Cloud Rap', 'Cobla', 'Coldwave', 'Comedy', 'Comfy Synth', 'Compas', 'Concert Band', 'Concert Film', 'Concerto', 'Concerto Grosso', 'Conjunto', 'Conscious', 'Contemporary', 'Contemporary Jazz', 'Contemporary R&B', 'Cool Jazz', 'Copla', 'Corrido', 'Country', 'Country Blues', 'Country Rock', 'Cretan', 'Crossover thrash', 'Crossover Thrash', 'Crunk', 'Crust', 'Cuatro', 'Cubano', 'Cumbia', 'Currulao', 'Cut-up/DJ', 'Dabke', 'Dance-pop', 'Dancehall', 'Dances', 'Dangdut', 'Dansband', 'Danzon', 'Dark Ambient', 'Dark Electro', 'Dark Jazz', 'Darkwave', 'Death Metal', 'Deathcore', 'Deathrock', 'Deconstructed Club', 'Deep House', 'Deep Techno', 'Delta Blues', 'Depressive Black Metal', 'Descarga', 'Desert Blues', 'Dialogue', 'Disco', 'Disco Polo', 'Divertimento', 'Dixieland', 'DJ Battle Tool', 'Donk', 'Doo Wop', 'Doom Metal', 'Doomcore', 'Downtempo', 'Dream Pop', 'Drill', 'Drone', 'Drum n Bass', 'Dub', 'Dub Poetry', 'Dub Techno', 'Dubstep', 'Dungeon Synth', 'Duranguense', 'Early', 'East Coast Blues', 'Easy Listening', 'EBM', 'Education', 'Educational', 'Electric Blues', 'Electro', 'Electro House', 'Electro Swing', 'Electroacoustic', 'Electroclash', 'Emo', 'Enka', 'Éntekhno', 'Erotic', 'Ethereal', 'Ethno-pop', 'Etude', 'Euro House', 'Euro Trance', 'Euro-Disco', 'Eurobeat', 'Eurodance', 'Europop', 'Exotica', 'Experimental', 'Expressionist', 'Fado', 'Fantasia', 'Favela Funk', 'Field Recording', 'Filk', 'Flamenco', 'Folk', 'Folk Metal', 'Folk Rock', 'Footwork', 'Formes Fixes', 'Forró', 'Free Funk', 'Free Improvisation', 'Free Jazz', 'Freestyle', 'Freetekno', 'French House', 'Frevo', 'Funaná', 'Funeral Doom Metal', 'Funk', 'Funk Metal', 'Funkot', 'Fusion', 'Future Bass', 'Future House', 'Future Jazz', 'Future Pop', 'Futurism', 'G-Funk', 'Gabber', 'Gagaku', 'Gaita', 'Galician Traditional', 'Gamelan', 'Gangsta', 'Garage House', 'Garage Rock', 'Geet', 'Ghazal', 'Ghetto', 'Ghetto House', 'Ghettotech', 'Glam', 'Glitch', 'Glitch Hop', 'Gnawa', 'Go-Go', 'Goa Trance', 'Goregrind', 'Gospel', 'Goth Rock', 'Gothic Metal', 'Gqom', 'Grand Opera', 'Grime', 'Grindcore', 'Griot', 'Groove Metal', 'Group Sounds', 'Grunge', 'Guaguancó', 'Guajira', 'Guaracha', 'Guarania', 'Guggenmusik', 'Gusle', 'Gwo Ka', 'Gypsy Jazz', 'Għana', 'Halftime', 'Hands Up', 'Happy Hardcore', 'Hard Beat', 'Hard Bop', 'Hard House', 'Hard Rock', 'Hard Techno', 'Hard Trance', 'Hardcore', 'Hardcore Hip-Hop', 'Hardstyle', 'Harmonica Blues', 'Harpsichord', 'Harsh Noise Wall', 'Hawaiian', 'Health-Fitness', 'Heavy Metal', 'Hi NRG', 'Highlife', 'Hill Country Blues', 'Hillbilly', 'Hindustani', 'Hip Hop', 'Hip-House', 'Hiplife', 'Hokkien Pop', 'Holiday', 'Honky Tonk', 'Honkyoku', 'Horror Rock', 'Horrorcore', 'House', 'Huayno', 'Hyper Techno', 'Hyperpop', 'Hyphy', 'Hypnagogic pop', 'IDM', 'Illbient', 'Impressionist', 'Incidental Music', 'Indian Classical', 'Indie Pop', 'Indie Rock', 'Indo-Pop', 'Industrial', 'Industrial Metal', 'Instrumental', 'Interview', 'Italo House', 'Italo-Disco', 'Italodance', 'Izvorna', 'J-Core', 'J-pop', 'J-Rock', 'Jangle Pop', 'Jazz-Funk', 'Jazz-Rock', 'Jazzdance', 'Jazzy Hip-Hop', 'Jersey Club', 'Jibaro', 'Jiuta', 'Joropo', 'Jota', 'Jug Band', 'Juke', 'Jump Blues', 'Jumpstyle', 'Jungle', 'Junkanoo', 'K-pop', 'K-Rock', 'Karaoke', 'Kaseko', 'Kaskawi', 'Kayōkyoku', 'Keroncong', 'Keyboard', 'Khaliji', 'Kizomba', 'Klasik', 'Klezmer', 'Kolo', 'Korean Court Music', 'Krautrock', 'Kuduro', 'Kwaito', 'Laïkó', 'Lambada', 'Lao Music', 'Late Romantic', 'Latin', 'Latin Jazz', 'Latin Pop', 'Leftfield', 'Lento Violento', 'Levenslied', 'Lied', 'Light Music', 'Liscio', 'Lo-Fi', 'Louisiana Blues', 'Lounge', 'Lovers Rock', 'Low Bap', 'Lowercase', 'Luk Krung', 'Luk Thung', 'Lullaby', 'Madrigal', 'Magnificat', 'Makina', 'Maloya', 'Mambo', 'Mandopop', 'Manila Sound', 'Marcha Carnavalesca', 'Marches', 'Mariachi', 'Marimba', 'Mass', 'Math Rock', 'Mathcore', 'Mbalax', 'Medical', 'Medieval', 'Melodic Death Metal', 'Melodic Hardcore', 'Memphis Blues', 'Memphis Rap', 'Mento', 'Merengue', 'Metalcore', 'Miami Bass', 'Microhouse', 'Microtonal', 'Midwest Emo', 'Military', 'Milonga', 'Min\'yō', 'Minimal', 'Minimal Techno', 'Minimalism', 'Minneapolis Sound', 'Mizrahi', 'Mo Lam', 'Mod', 'Modal', 'Modern', 'Modern Classical', 'Modern Electric Blues', 'Monolog', 'Moombahton', 'Morna', 'Motet', 'Motswako', 'Mouth Music', 'Movie Effects', 'MPB', 'Mugham', 'Musette', 'Music Hall', 'Music Video', 'Música Criolla', 'Musical', 'Musique Concrète', 'Nagauta', 'NDW', 'Néo Kyma', 'Neo Soul', 'Neo Trance', 'Neo-Classical', 'Neo-Classical Metal', 'Neo-Romantic', 'Neofolk', 'Neopagan', 'Népzene', 'Nerdcore Techno', 'New Age', 'New Beat', 'New Jack Swing', 'New Wave', 'Nhạc Vàng', 'Nintendocore', 'No Wave', 'Nocturne', 'Noise', 'Noise Rock', 'Noisecore', 'Nordic', 'Norteño', 'Novelty', 'Nu Metal', 'Nu-Disco', 'Nueva Cancion', 'Nueva Trova', 'Nursery Rhymes', 'Occitan', 'Occult', 'Ojkača', 'Opera', 'Operetta', 'Oratorio', 'Orchestra', 'Organ', 'Ottoman Classical', 'Overtone Singing', 'Overture', 'P.Funk', 'Pachanga', 'Pacific', 'Pagode', 'Parody', 'Pasodoble', 'Passion', 'Percussion Ensemble', 'Persian Classical', 'Persian Pop', 'Philippine Classical', 'Phleng Phuea Chiwit', 'Phonk', 'Piano', 'Piano Blues', 'Piedmont Blues', 'Piobaireachd', 'Pipe & Drum', 'Plainchant', 'Plena', 'Plunderphonics', 'Poetry', 'Political', 'Polka', 'Pop Punk', 'Pop Rap', 'Pop Rock', 'Pornogrind', 'Porro', 'Post Bop', 'Post Rock', 'Post-Grunge', 'Post-Hardcore', 'Post-Metal', 'Post-Modern', 'Post-Punk', 'Power Electronics', 'Power Metal', 'Power Pop', 'Power Violence', 'Prelude', 'Prog Rock', 'Program Music', 'Progressive Bluegrass', 'Progressive Breaks', 'Progressive House', 'Progressive Metal', 'Progressive Trance', 'Promotional', 'Psy-Trance', 'Psychedelic', 'Psychedelic Rock', 'Psychobilly', 'Pub Rock', 'Public Broadcast', 'Public Service Announcement', 'Punk', 'Qawwali', 'Quechua', 'Radioplay', 'Ragga', 'Ragga HipHop', 'Ragtime', 'Raï', 'Ranchera', 'Rapso', 'Rara', 'Rebetiko', 'Reggae', 'Reggae Gospel', 'Reggae-Pop', 'Reggaeton', 'Religious', 'Renaissance', 'Requiem', 'Rhapsody', 'Rhythm & Blues', 'Rhythmic Noise', 'RnB/Swing', 'Rock & Roll', 'Rock Opera', 'Rockabilly', 'Rocksteady', 'Rōkyoku', 'Romani', 'Romantic', 'Roots Reggae', 'Rumba', 'Rune Singing', 'Russian Pop', 'Ryūkōka', 'Salegy', 'Salsa', 'Samba', 'Samba-Canção', 'Sámi Music', 'Sankyoku', 'Schlager', 'Schranz', 'Score', 'Screamo', 'Screw', 'Sea Shanties', 'Sean-nós', 'Séga', 'Sephardic', 'Serenade', 'Seresta', 'Serial', 'Sermon', 'Sertanejo', 'Shaabi', 'Shibuya-Kei', 'Shidaiqu', 'Shinkyoku', 'Shoegaze', 'Shomyo', 'Singeli', 'Singspiel', 'Ska', 'Skiffle', 'Skweee', 'Slowcore', 'Sludge Metal', 'Smooth Jazz', 'Snap', 'Soca', 'Soft Rock', 'Sokyoku', 'Solo', 'Son', 'Son Montuno', 'Sonata', 'Sonero', 'Soukous', 'Soul', 'Soul-Jazz', 'Sound Art', 'Sound Collage', 'Sound Poetry', 'Soundtrack', 'Southern Rock', 'Space Rock', 'Space-Age', 'Spaza', 'Special Effects', 'Spectralism', 'Speech', 'Speed Garage', 'Speed Metal', 'Speedcore', 'Spiritual Jazz', 'Spirituals', 'Spoken Word', 'Sport', 'Steel Band', 'Stoner Rock', 'Story', 'Stride', 'String Ensemble', 'String Instrument', 'Style Galant', 'Suite', 'Sunshine Pop', 'Suomisaundi', 'Surf', 'Swamp Pop', 'Swing', 'Swingbeat', 'Symphonic Metal', 'Symphonic Rock', 'Symphony', 'Synth-pop', 'Synthpunk', 'Synthwave', 'Taarab', 'Tamburitza', 'Tamil Film Music', 'Tango', 'Te Deum', 'Tech House', 'Tech Trance', 'Technical', 'Technical Death Metal', 'Techno', 'Tejano', 'Texas Blues', 'Thai Classical', 'Theme', 'Theme With Variations', 'Therapy', 'Thrash', 'Thug Rap', 'Timba', 'Toasting', 'Tone Poem', 'Trallalero', 'Trance', 'Trap', 'Tribal', 'Tribal House', 'Trip Hop', 'Tropical House', 'Trova', 'Turntablism', 'Twelve-tone', 'Twist', 'UK Funky', 'UK Garage', 'UK Street Soul', 'Unblack Metal', 'V-pop', 'Vallenato', 'Vaporwave', 'Vaudeville', 'Verismo', 'Video Game Music', 'Viking Metal', 'Villancicos', 'Vocal', 'Vocaloid', 'Volksmusik', 'Waiata', 'Western Swing', 'Wind Ensemble', 'Witch House', 'Woodwind Instrument', 'Yé-Yé', 'Yemenite Jewish', 'Yoruba', 'Zamba', 'Zarzuela', 'Zemer Ivri', 'Zhongguo Feng', 'Zouk', 'Zydeco']}">
 					<div class="flex flex-row gap-2">
-						<input class="w-full appearance-none bg-white/5 border border-black/20 rounded p-1 focus:outline-none" id="search" type="text"/>
+						<input class="w-full appearance-none bg-white/5 border border-black/20 rounded p-1 focus:outline-none" id="search" type="text" placeholder="Nome da faixa"/>
 						<button class="basis-1/4 appearance-none font-semibold border border-black/30 rounded hover:border-2 hover:border-black/30 hover:border-t-white/30 hover:border-l-white/30 active:border-2 active:border-black/30 active:border-b-white/30 active:border-r-white/30 bg-green-600" :class="startstop ? 'bg-red-500' : 'bg-green-600'" @click="StartStop($data)" x-text="startstop ? 'Stop' : 'Search'">Search</button>
+					</div>
+					<div class="relative mt-2" @click.outside="styleMenu = false">
+						<button type="button" class="w-full text-left bg-white/5 border border-black/20 rounded p-1" @click="styleMenu = !styleMenu" aria-label="Selecionar estilos">
+							Estilos (<span x-text="selectedStyles.length"></span>): <span x-text="selectedStyles.join(', ') || 'Selecione um ou mais estilos'"></span>
+							<span class="float-right">▾</span>
+						</button>
+						<div x-show="styleMenu" x-cloak class="absolute z-10 mt-1 w-full max-h-64 overflow-y-auto bg-gray-800 border border-black/30 rounded p-2 shadow-lg">
+							<input type="text" x-model="styleFilter" placeholder="Filtrar estilos..." class="w-full bg-white/5 border border-black/20 rounded p-1 mb-2 focus:outline-none"/>
+							<div class="flex gap-1 mb-2">
+								<input type="text" x-model="newStyle" @keydown.enter.prevent="const style = newStyle.trim(); if(style && !styles.includes(style)) styles.push(style); if(style && !selectedStyles.includes(style)) selectedStyles.push(style); newStyle = ''" placeholder="Adicionar outro estilo..." class="min-w-0 flex-1 bg-white/5 border border-black/20 rounded p-1 focus:outline-none"/>
+								<button type="button" @click="const style = newStyle.trim(); if(style && !styles.includes(style)) styles.push(style); if(style && !selectedStyles.includes(style)) selectedStyles.push(style); newStyle = ''" class="border border-black/30 rounded px-2 hover:bg-white/10">Adicionar</button>
+							</div>
+							<template x-for="style in styles" :key="style">
+								<label x-show="style.toLowerCase().includes(styleFilter.toLowerCase())" class="flex items-center gap-2 py-1 cursor-pointer">
+									<input type="checkbox" :value="style" x-model="selectedStyles"/>
+									<span x-text="style"></span>
+								</label>
+							</template>
+						</div>
 					</div>
 				</div>
 				<div class="bg-black/20 border border-black/30 rounded-lg p-2"><div class="h-[25rem] text-xs font-mono overflow-y-auto" id="log"></div></div>
